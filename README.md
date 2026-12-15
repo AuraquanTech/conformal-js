@@ -56,6 +56,24 @@ There is no sixth calibration score. Returning the largest observed error would 
 
 Binary prediction sets, Bernoulli scores, binary Brier loss, positive-class equal-width ECE, Welford mean and variance, and a two-sample KS statistic with an approximate continuous-sample p-value. Invalid inputs raise informative errors rather than being silently dropped. Plain arrays and numeric typed arrays are supported.
 
+## Multiclass sets and saving results
+
+Two subpath modules are new after 0.2.0. `conformal-js/classification` adds multiclass prediction sets (LAC and APS scores, with optional randomization from a generator you supply) and class-conditional calibration. `conformal-js/serialization` turns thresholds, intervals and calibration summaries into tagged objects that survive JSON, including `Infinity`.
+
+```js
+import { calibrate } from 'conformal-js';
+import { lacScores, multiclassSet } from 'conformal-js/classification';
+import { serializeThreshold, deserializeThreshold } from 'conformal-js/serialization';
+
+// calibration: model probabilities and true class index for held-out examples
+const scores = heldOut.map(({ probabilities, label }) => lacScores(probabilities)[label]);
+const qHat = calibrate(scores, 0.1);
+
+const classes = multiclassSet(lacScores(newProbabilities), qHat); // e.g. [0, 3]
+const saved = JSON.stringify(serializeThreshold(qHat));           // safe even when qHat is Infinity
+const restored = deserializeThreshold(JSON.parse(saved));
+```
+
 See [API contracts](docs/API.md), [mathematical assumptions and references](docs/MATHEMATICS.md), and the [changelog](CHANGELOG.md).
 
 ## Upgrading from 0.1.0

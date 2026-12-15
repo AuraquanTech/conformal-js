@@ -10,6 +10,14 @@
     ".": {
       "types": "./src/conformal.d.ts",
       "import": "./src/conformal.js"
+    },
+    "./classification": {
+      "types": "./src/classification.d.ts",
+      "import": "./src/classification.js"
+    },
+    "./serialization": {
+      "types": "./src/serialization.d.ts",
+      "import": "./src/serialization.js"
     }
   },
   "scripts": {
@@ -47,6 +55,10 @@
   "files": [
     "src/conformal.js",
     "src/conformal.d.ts",
+    "src/classification.js",
+    "src/classification.d.ts",
+    "src/serialization.js",
+    "src/serialization.d.ts",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",

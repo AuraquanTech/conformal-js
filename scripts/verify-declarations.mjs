@@ -1,6 +1,7 @@
 /**
- * Verify that the shipped declaration file stays semantically compatible with
- * declarations generated from the JavaScript implementation's JSDoc.
+ * Verify that every shipped declaration file stays semantically compatible with
+ * declarations generated from the JavaScript implementation's JSDoc. One pair
+ * per runtime module: the root entry point and each subpath export.
  *
  * The comparison is bidirectional for the value API. This catches declaration
  * drift without requiring the committed declaration file to use the compiler's
@@ -17,8 +18,9 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
 const canonical = (file) => normalize(resolve(file));
-const sourceFile = resolve(root, 'src/conformal.js');
-const publishedFile = resolve(root, 'src/conformal.d.ts');
+const modules = ['conformal', 'classification', 'serialization'];
+const sourceFiles = modules.map((name) => resolve(root, `src/${name}.js`));
+const publishedFiles = new Map(modules.map((name) => [name, resolve(root, `src/${name}.d.ts`)]));
 let ts;
 try {
   ts = require(resolve(root, 'node_modules/typescript'));
@@ -39,15 +41,23 @@ function sourceConfig() {
   if (loaded.error) throw new Error(formatDiagnostics([loaded.error]));
   const parsed = ts.parseJsonConfigFileContent(loaded.config, ts.sys, root, undefined, configFile);
   if (parsed.errors.length) throw new Error(formatDiagnostics(parsed.errors));
-  assert.ok(parsed.fileNames.some((file) => canonical(file) === canonical(sourceFile)),
-    'Source program must explicitly include src/conformal.js');
+  for (const sourceFile of sourceFiles) {
+    assert.ok(parsed.fileNames.some((file) => canonical(file) === canonical(sourceFile)),
+      `Source program must explicitly include ${sourceFile}`);
+  }
   return parsed;
 }
 
-function generateImplementationDeclaration() {
+// A module that imports './conformal.js' resolves to the neighbouring hand-written
+// conformal.d.ts, which makes that file a program input. Emitting next to the
+// sources would then be refused (TS5055), so declarations are emitted to a
+// virtual out directory and captured in memory; nothing is written to src/.
+function generateImplementationDeclarations(emitRoot) {
   const parsed = sourceConfig();
   const options = {
     ...parsed.options,
+    rootDir: resolve(root, 'src'),
+    outDir: emitRoot,
     noEmit: false,
     declaration: true,
     emitDeclarationOnly: true,
@@ -66,8 +76,16 @@ function generateImplementationDeclaration() {
   const emitErrors = emitted.diagnostics
     .filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
   assert.equal(emitErrors.length, 0, formatDiagnostics(emitErrors));
-  assert.equal(outputs.length, 1, `Expected one generated declaration, got ${outputs.length}`);
-  return outputs[0].text;
+  assert.equal(outputs.length, modules.length,
+    `Expected ${modules.length} generated declarations, got ${outputs.length}`);
+  const generated = new Map();
+  for (const name of modules) {
+    const expected = canonical(join(emitRoot, `${name}.d.ts`));
+    const output = outputs.find((candidate) => canonical(candidate.name) === expected);
+    assert.ok(output, `No declaration was generated for src/${name}.js`);
+    generated.set(name, output.text);
+  }
+  return generated;
 }
 
 function exportedTypeNames(text, fileName) {
@@ -93,7 +111,9 @@ function exportedObjectReadonlyShapes(text, fileName) {
     else continue;
     const properties = new Map();
     for (const member of members) {
-      if (!ts.isPropertySignature(member)) continue;
+      // A method signature and a function-typed property are the same member
+      // for this comparison; JSDoc typedefs can only spell the latter.
+      if (!ts.isPropertySignature(member) && !ts.isMethodSignature(member)) continue;
       const name = member.name.getText(source);
       const readonly = member.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false;
       properties.set(name, readonly);
@@ -128,25 +148,28 @@ function readonlySurfaceDrift(actualText, publishedText) {
   return drift;
 }
 
-function compatibilityDiagnostics(tempRoot, actualText, publishedText) {
-  const actualFile = join(tempRoot, 'actual', 'conformal.d.ts');
-  const declaredFile = join(tempRoot, 'published', 'conformal.d.ts');
+function compatibilityDiagnostics(tempRoot, actualTexts, publishedTexts) {
+  const lines = [];
+  for (const name of modules) {
+    const actualFile = join(tempRoot, 'actual', `${name}.d.ts`);
+    const declaredFile = join(tempRoot, 'published', `${name}.d.ts`);
+    mkdirSync(dirname(actualFile), { recursive: true });
+    mkdirSync(dirname(declaredFile), { recursive: true });
+    writeFileSync(actualFile, actualTexts.get(name), 'utf8');
+    writeFileSync(declaredFile, publishedTexts.get(name), 'utf8');
+    lines.push(`
+import * as Actual_${name} from './actual/${name}.js';
+import * as Published_${name} from './published/${name}.js';
+declare const actual_${name}: typeof Actual_${name};
+declare const published_${name}: typeof Published_${name};
+const publishedFromActual_${name}: typeof Published_${name} = actual_${name};
+const actualFromPublished_${name}: typeof Actual_${name} = published_${name};
+void publishedFromActual_${name};
+void actualFromPublished_${name};
+`);
+  }
   const contractFile = join(tempRoot, 'contract.mts');
-  mkdirSync(dirname(actualFile), { recursive: true });
-  mkdirSync(dirname(declaredFile), { recursive: true });
-  writeFileSync(actualFile, actualText, 'utf8');
-  writeFileSync(declaredFile, publishedText, 'utf8');
-  writeFileSync(contractFile, `
-import * as Actual from './actual/conformal.js';
-import * as Published from './published/conformal.js';
-
-declare const actual: typeof Actual;
-declare const published: typeof Published;
-const publishedFromActual: typeof Published = actual;
-const actualFromPublished: typeof Actual = published;
-void publishedFromActual;
-void actualFromPublished;
-`, 'utf8');
+  writeFileSync(contractFile, lines.join(''), 'utf8');
 
   const options = {
     strict: true,
@@ -171,66 +194,112 @@ function mutateOnce(text, from, to, id) {
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'conformal-js-declarations-'));
 try {
-  const generated = generateImplementationDeclaration();
-  const published = readFileSync(publishedFile, 'utf8');
+  const generated = generateImplementationDeclarations(join(tempRoot, 'emit'));
+  const published = new Map(modules.map((name) => [name, readFileSync(publishedFiles.get(name), 'utf8')]));
+  const withPublished = (name, text) => new Map(published).set(name, text);
 
-  const generatedTypes = exportedTypeNames(generated, 'generated.d.ts');
-  const publishedTypes = exportedTypeNames(published, 'published.d.ts');
-  for (const name of generatedTypes) {
-    assert.ok(publishedTypes.has(name), `Published declarations dropped implementation type export ${name}`);
+  const generatedTypes = {};
+  for (const name of modules) {
+    const generatedNames = exportedTypeNames(generated.get(name), `generated/${name}.d.ts`);
+    const publishedNames = exportedTypeNames(published.get(name), `published/${name}.d.ts`);
+    for (const typeName of generatedNames) {
+      assert.ok(publishedNames.has(typeName),
+        `Published ${name}.d.ts dropped implementation type export ${typeName}`);
+    }
+    generatedTypes[name] = [...generatedNames].sort();
   }
 
   const baseline = compatibilityDiagnostics(tempRoot, generated, published);
   assert.equal(baseline.length, 0,
     `Published declarations drift from implementation:\n${formatDiagnostics(baseline)}`);
 
-  const readonlyBaseline = readonlySurfaceDrift(generated, published);
-  assert.deepEqual(readonlyBaseline, [],
-    `Published readonly/property surface drifts from implementation: ${readonlyBaseline.join('; ')}`);
+  for (const name of modules) {
+    const readonlyBaseline = readonlySurfaceDrift(generated.get(name), published.get(name));
+    assert.deepEqual(readonlyBaseline, [],
+      `Published ${name}.d.ts readonly/property surface drifts from implementation: ${readonlyBaseline.join('; ')}`);
+  }
 
   const returnMutation = mutateOnce(
-    published,
+    published.get('conformal'),
     'export function brierScore(pHat: number, y: 0 | 1): number;',
     'export function brierScore(pHat: number, y: 0 | 1): string;',
     'return-type-drift-control',
   );
-  const returnErrors = compatibilityDiagnostics(tempRoot, generated, returnMutation);
+  const returnErrors = compatibilityDiagnostics(tempRoot, generated, withPublished('conformal', returnMutation));
   assert.ok(returnErrors.some((diagnostic) => diagnostic.code === 2322),
     `Return-type drift control escaped detection:\n${formatDiagnostics(returnErrors)}`);
 
   const parameterMutation = mutateOnce(
-    published,
+    published.get('conformal'),
     'export function calibrate(calibScores: NumericArray, alpha: number): number;',
     'export function calibrate(calibScores: NumericArray, alpha: string): number;',
     'parameter-drift-control',
   );
-  const parameterErrors = compatibilityDiagnostics(tempRoot, generated, parameterMutation);
+  const parameterErrors = compatibilityDiagnostics(tempRoot, generated, withPublished('conformal', parameterMutation));
   assert.ok(parameterErrors.some((diagnostic) => diagnostic.code === 2322),
     `Parameter drift control escaped detection:\n${formatDiagnostics(parameterErrors)}`);
 
   const readonlyMutation = mutateOnce(
-    published,
+    published.get('conformal'),
     'export interface CalibrationSummary {\n  sampleSize: number;',
     'export interface CalibrationSummary {\n  readonly sampleSize: number;',
     'readonly-drift-control',
   );
-  const readonlyErrors = readonlySurfaceDrift(generated, readonlyMutation);
+  const readonlyErrors = readonlySurfaceDrift(generated.get('conformal'), readonlyMutation);
   assert.ok(readonlyErrors.some((message) => message.includes('CalibrationSummary.sampleSize')),
     `Readonly drift control escaped detection: ${readonlyErrors.join('; ')}`);
+
+  // The same controls for the subpath modules: a verifier that only watched the
+  // root entry point would let their declarations drift unnoticed.
+  const classificationMutation = mutateOnce(
+    published.get('classification'),
+    'export function multiclassSet(scores: NumericArray, qHat: number | NumericArray): number[];',
+    'export function multiclassSet(scores: NumericArray, qHat: number | NumericArray): string[];',
+    'classification-return-type-drift-control',
+  );
+  const classificationErrors = compatibilityDiagnostics(tempRoot, generated,
+    withPublished('classification', classificationMutation));
+  assert.ok(classificationErrors.some((diagnostic) => diagnostic.code === 2322),
+    `Classification drift control escaped detection:\n${formatDiagnostics(classificationErrors)}`);
+
+  const serializationMutation = mutateOnce(
+    published.get('serialization'),
+    'export function deserializeThreshold(value: unknown): number;',
+    'export function deserializeThreshold(value: string): number;',
+    'serialization-parameter-drift-control',
+  );
+  const serializationErrors = compatibilityDiagnostics(tempRoot, generated,
+    withPublished('serialization', serializationMutation));
+  assert.ok(serializationErrors.some((diagnostic) => diagnostic.code === 2322),
+    `Serialization drift control escaped detection:\n${formatDiagnostics(serializationErrors)}`);
+
+  const subpathReadonlyMutation = mutateOnce(
+    published.get('classification'),
+    'readonly classCount: number;',
+    'classCount: number;',
+    'classification-readonly-drift-control',
+  );
+  const subpathReadonlyErrors = readonlySurfaceDrift(generated.get('classification'), subpathReadonlyMutation);
+  assert.ok(subpathReadonlyErrors.some((message) => message.includes('ClassConditionalCalibrator.classCount')),
+    `Classification readonly drift control escaped detection: ${subpathReadonlyErrors.join('; ')}`);
 
   console.log(JSON.stringify({
     status: 'PASS',
     compilerVersion: ts.version,
-    generatedDeclarationBytes: Buffer.byteLength(generated),
-    generatedTypeExportsRequired: [...generatedTypes].sort(),
+    modules,
+    generatedDeclarationBytes: Object.fromEntries(modules.map((name) => [name, Buffer.byteLength(generated.get(name))])),
+    generatedTypeExportsRequired: generatedTypes,
     compatibility: 'bidirectional',
-    injectedDeclarationDriftCaught: 3,
+    injectedDeclarationDriftCaught: 6,
     checks: [
-      'implementation-generated declarations compatible with shipped declarations',
-      'implementation-generated type exports preserved',
+      'implementation-generated declarations compatible with shipped declarations, per module',
+      'implementation-generated type exports preserved, per module',
       'brierScore return-type drift rejected',
       'calibrate parameter-type drift rejected',
       'CalibrationSummary readonly drift rejected',
+      'multiclassSet return-type drift rejected',
+      'deserializeThreshold parameter-type drift rejected',
+      'ClassConditionalCalibrator readonly drift rejected',
     ],
   }, null, 2));
 } catch (error) {
