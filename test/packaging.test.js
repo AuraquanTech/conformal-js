@@ -125,3 +125,29 @@ test('lint gate covers all repository JavaScript rather than src only',()=>{
 test('runtime support claim excludes end-of-life Node 18 and 20 lines',()=>{
   assert.equal(pkg.engines.node,'>=22.0.0');
 });
+
+test('subpath exports ship types first, resolve, and leave the root API at 14 names plus default',async()=>{
+  for(const name of ['classification','serialization']){
+    const entry=pkg.exports['./'+name];
+    assert.deepEqual(Object.keys(entry),['types','import']);
+    assert.equal(entry.types,`./src/${name}.d.ts`);assert.equal(entry.import,`./src/${name}.js`);
+    for(const f of [`src/${name}.js`,`src/${name}.d.ts`]) assert.ok(pkg.files.includes(f),f);
+    const viaPackage=await import(`conformal-js/${name}`);
+    const viaFile=await import(`../src/${name}.js`);
+    assert.deepEqual(Object.keys(viaPackage).sort(),Object.keys(viaFile).sort());
+    assert.equal(viaPackage.default,undefined);
+  }
+  const rootApi=await import('conformal-js');
+  assert.equal(Object.keys(rootApi).length,15);
+  for(const name of ['lacScores','serializeThreshold']) assert.equal(name in rootApi,false);
+});
+test('subpath modules stay portable: one-way import, no Node-only IO, no Math.random',()=>{
+  const classification=readFileSync(new URL('src/classification.js',root),'utf8');
+  const serialization=readFileSync(new URL('src/serialization.js',root),'utf8');
+  assert.deepEqual(classification.match(/^\s*import\s.*$/mg),["import { createCalibrator } from './conformal.js';"]);
+  assert.doesNotMatch(serialization,/^\s*import\s/m);
+  for(const text of [classification,serialization]){
+    assert.doesNotMatch(text,/Math\.random/);
+    assert.doesNotMatch(text,/\b(?:fetch|XMLHttpRequest|require|process|Buffer)\s*\(/);
+  }
+});

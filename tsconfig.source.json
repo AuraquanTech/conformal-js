@@ -1,7 +1,9 @@
 {
   "extends": "./tsconfig.json",
   "files": [
-    "src/conformal.js"
+    "src/conformal.js",
+    "src/classification.js",
+    "src/serialization.js"
   ],
   "include": []
 }
