@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Additions (the root entry point and its 14 exports are unchanged):
+
+- `conformal-js/classification`: `lacScores`, `apsScores` (deterministic, or randomized with an injected generator), `multiclassSet`, and `createClassConditionalCalibrator` for per-class thresholds.
+- `conformal-js/serialization`: tagged JSON forms and strict decoders for thresholds, intervals, calibration summaries and per-class threshold vectors, so `Infinity` survives persistence.
+- The declaration check now covers every module and catches six injected drift cases.
+
+Documentation:
+
+- The effect of floating-point rounding on the calibration rank is now stated as a bound (coverage floor within 2^-52 of 1 - alpha) instead of a general remark.
+
 ## 0.2.0
 
 Breaking changes from 0.1.0:

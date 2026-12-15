@@ -15,6 +15,22 @@ https://arxiv.org/html/2107.07511v6
 
 Implementation note: the integer rank is selected directly, avoiding a second floating-point quantile calculation. The nearest-rank general quantile is not NumPy's default interpolated quantile.
 
+Numerical note: the rank is computed as ceil((n+1)(1-alpha)) in binary64. With u = 2^-53, the computed product is (n+1)(1-alpha)(1+d1)(1+d2) with |d1|,|d2| <= u, and the ceiling is at least that product, so k/(n+1) >= (1-alpha)(1-u)^2 > 1 - alpha - 2^-52 for the binary64 value of alpha.
+
+## Multiclass prediction sets
+
+For a fixed classifier that outputs a probability vector p over K classes, two score functions are provided.
+
+LAC: s(x,c) = 1 - p_c. Reference: Sadinle, Lei and Wasserman (2019), *Least Ambiguous Set-Valued Classifiers with Bounded Error Levels*, Section 4.3 and Theorem 16, which thresholds the estimated class probability directly; https://arxiv.org/abs/1609.00451
+
+APS: order classes by descending p (ties by ascending class index). For the class at position r, s(x,c) = (sum of p over positions before r) + U * p_c, with U = 1 in the deterministic form and one U ~ Uniform[0,1) per observation, shared across its classes, in the randomized form. Reference: Romano, Sesia and Candes (2020), *Classification with Valid and Adaptive Coverage*, Sections 2.1-2.2 and Theorem 1; https://arxiv.org/abs/2006.02544 . That paper's Algorithm 1 words the calibration order statistic as the "largest" value; this package uses the ascending k-th smallest score defined above, which is what the rank argument requires for these score orientations.
+
+In both cases, calibrate on the true-label scores of n held-out examples with k = ceil((n+1)(1-alpha)) and include every class whose score is <= the k-th smallest calibration score (+Infinity if k > n). Under exchangeability of calibration and test examples, a score rule fixed independently of them, and the same score construction in calibration and prediction, P(Y in C(X)) >= k/(n+1) >= 1 - alpha up to the numerical note above. When the scores are almost surely distinct the probability equals k/(n+1). Deterministic APS scores can tie, which can only raise coverage. The randomized form additionally assumes the draws are independent uniforms; an injected seeded generator gives reproducibility, not that assumption. These are marginal statements over the calibration sample and the test point. They do not say the probabilities are calibrated, that sets are as small as possible, or that a singleton is correct with any stated probability.
+
+## Class-conditional calibration
+
+For each class c, let n_c be the number of calibration examples whose true label is c, and take the k_c-th smallest of their scores with k_c = ceil((n_c+1)(1-alpha)), or +Infinity if k_c > n_c. A class is included when its score is <= its own threshold. Under exchangeability within each class and a fixed score rule, P(Y in C(X) | Y = c) >= k_c/(n_c+1) for every class with positive probability. A finite threshold needs n_c >= ceil(1/alpha) - 1. Absent and under-sampled classes get +Infinity rather than a pooled threshold, because pooling removes the conditional guarantee. Reference: Vovk (2012), *Conditional Validity of Inductive Conformal Predictors*, Section 4 and Proposition 3; https://arxiv.org/abs/1209.2673 . See also Angelopoulos and Bates, Section 4.2. Only the label taxonomy is implemented; feature-dependent or overlapping groups are not.
+
 ## Mean and variance
 
 Welford state contains n, mean, and m2 (sum of squared deviations). Update with delta=x-mean, mean'=mean+delta/(n+1), m2'=m2+delta*(x-mean'). Population variance is m2/n; sample variance is m2/(n-1). The latter requires n>=2. Finite arithmetic overflow is rejected. This is floating-point arithmetic, not an arbitrary-precision algorithm.
